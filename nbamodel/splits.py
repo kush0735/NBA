@@ -70,12 +70,21 @@ def parse_dkn(html: str) -> pd.DataFrame:
     i = 0
     while i < len(toks):
         t = toks[i]
-        if " @ " in t or (t == "@" and 0 < i < len(toks) - 1):
-            left, right = (t.split(" @ ", 1) if t != "@" else (toks[i - 1], toks[i + 1]))
-            a, h = team_of(left), team_of(right)
+        # game header: "AWAY @ HOME" in one token, or split as "AWAY @" + "HOME" or "AWAY" + "@" + "HOME"
+        pair, step = None, 1
+        if " @ " in t:
+            pair = t.split(" @ ", 1)
+        elif t.endswith(" @") and i + 1 < len(toks):
+            pair, step = (t[:-2], toks[i + 1]), 2
+        elif t == "@" and 0 < i < len(toks) - 1:
+            pair, step = (toks[i - 1], toks[i + 1]), 2
+        elif t.startswith("@ ") and i > 0:
+            pair = (toks[i - 1], t[2:])
+        if pair:
+            a, h = team_of(pair[0]), team_of(pair[1])
             if a and h and a != h:
                 game, market, buf = (a, h), None, []
-                i += 1 if t != "@" else 2
+                i += step
                 continue
         low = t.lower()
         if low in MARKETS:
