@@ -104,7 +104,8 @@ def slate(d: date) -> pd.DataFrame:
         r = {"game_id": int(ev["id"]), "tip": ev.get("date"), "home": h["abbreviation"], "away": a["abbreviation"],
              "home_team_id": h.get("id"), "away_team_id": a.get("id"),
              "state": ((ev.get("status") or {}).get("type") or {}).get("state", ""),
-             "neutral": bool(comp.get("neutralSite", False))}
+             "neutral": bool(comp.get("neutralSite", False)),
+             "home_pts": _num(teams["home"].get("score")), "away_pts": _num(teams["away"].get("score"))}
         odds = comp.get("odds") or []
         if odds:
             r.update(parse_odds(odds[0]))

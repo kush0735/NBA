@@ -60,6 +60,43 @@ Settings were tuned only on 2021-22 and 2022-23. The backtest seasons are **2023
 **Practical use:** bet **totals early** (morning numbers) when the edge is 3%+. The live log tracks closing-line value
 (`spread_clv`, `total_clv` in `data/picks_log.csv`). If that stays positive for 300+ bets, the edge is real.
 
+## Line movement & sharp-money tracker (`run_market.py`)
+
+Every ~15 minutes from about 8 AM to midnight New York time, `market.yml` takes a snapshot of every game on
+today's and tomorrow's slate:
+- **Lines:** DraftKings spread, total and moneyline with prices, plus the DraftKings opener (from ESPN).
+- **Splits:** DraftKings % of money (handle) and % of bets on each side, from the DraftKings Network splits page.
+  VSiN's copy of the same DraftKings splits is the fallback.
+
+Each side is scored for sharp-money signals:
+
+| Signal | Rule | Points |
+|---|---|---|
+| RLM (reverse line movement) | line moved toward a side getting < 45% of bets (≥ 0.5 pt spread, ≥ 1 pt total, ≥ 2% ML) | 3 |
+| Money > bets | % money − % bets ≥ 10 / 20 / 30 (and ≥ 40% of money) | 1 / 2 / 3 |
+| Steam | ≥ 1 pt spread, ≥ 1.5 pt total, ≥ 4% ML within 75 minutes | 2 |
+| Big move | ≥ 1.5 pt spread, ≥ 3 pt total, ≥ 6% ML from the opener | 1 |
+| Model agrees | the projection model picks the same side (only when another signal fired) | 1 |
+
+How moves are measured:
+- Price-only moves count: 20 cents of juice is treated as about half a point.
+
+How flags work:
+- **Score 4+ is flagged, 6+ is strong.**
+- Each flag is logged once, with the line at the moment it fired.
+- After the game it's graded at that line, plus how far the line kept moving its way (CLV).
+- `docs/market.html` shows every game's line history, money vs bets bars, the flags and their track record.
+
+Optional phone alerts:
+- Set the repository variable `SHARP_ALERTS` to `on` (Settings → Secrets and variables → Actions → Variables).
+- Every strong flag is then posted as a comment on a "Sharp money alerts" issue.
+- GitHub's mobile app notifies you if you watch the repo.
+
+Limits:
+- DraftKings % of money is a proxy for bigger bettors, not a direct view of sharp action. DraftKings limits sharp accounts.
+- GitHub's scheduler can run 5–20 minutes late at busy times, so short-lived steam can be missed.
+- No historical splits archive is free, so these signals are graded forward from now; there's no backtest for them yet.
+
 ## Running it
 
 Everything runs automatically on GitHub Actions once the repo is set up:
@@ -85,6 +122,7 @@ python -m tests.test_daily_offline 2026-11-28   # daily pipeline on a past date,
 ```
 run_daily.py            daily job: slate → features → model → picks → log/grade → dashboard
 run_backtest.py         walk-forward backtest + report + calibration
+run_market.py           line-movement / splits snapshot, sharp flags, market page
 nbamodel/config.py      every tunable number
 nbamodel/fetch.py       downloads hoopR parquet files
 nbamodel/data.py        clean games / player-game / closing-line tables, possessions
@@ -95,7 +133,9 @@ nbamodel/model.py       ridge + LightGBM score model, probability math
 nbamodel/backtest.py    walk-forward loop, grading, CLV, calibration
 nbamodel/live.py        ESPN slate, DraftKings lines, rosters, injuries
 nbamodel/dk_lines.py    DraftKings open/close archive
-nbamodel/report.py      backtest report + daily dashboard (HTML)
+nbamodel/splits.py      DraftKings % money / % bets scraper (DK Network, VSiN fallback)
+nbamodel/market.py      snapshots, movement signals, sharp score, flag log + grading
+nbamodel/report.py      backtest report, daily dashboard, market page (HTML)
 ```
 
 ## Known limits / next upgrades

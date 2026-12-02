@@ -210,7 +210,7 @@ def write_dashboard(day, picks: pd.DataFrame, record: pd.DataFrame, injuries: pd
     body = [f"<h1>NBA projections — {pd.Timestamp(day):%a %b %d, %Y}</h1>",
             "<p class='sub'>Projected scores from the model; lines are DraftKings at the time of the run. "
             "Edge = model probability minus the break-even probability of the price. "
-            "<a href='backtest.html'>Backtest report</a></p>"]
+            "<a href='backtest.html'>Backtest report</a> · <a href='market.html'>Line movement &amp; sharp money</a></p>"]
     if not len(picks):
         body.append("<p>No games today.</p>")
     else:
@@ -245,3 +245,131 @@ def write_dashboard(day, picks: pd.DataFrame, record: pd.DataFrame, injuries: pd
             "; ".join(f"{r.team}: {r.name}" for r in injuries.itertuples())) + "</p>")
     body.append(f"<p class='note'>Score SDs: margin {calib.get('sd_margin', 0):.1f}, total {calib.get('sd_total', 0):.1f}.</p>")
     (DOCS / "index.html").write_text(_page("NBA projections", "".join(body)))
+
+
+# ------------------------------------------------------------------ market tracker page
+def _spark(vals, w=150, h=34):
+    v = [x for x in vals if x == x]
+    if len(v) < 2:
+        return ""
+    lo, hi = min(v), max(v)
+    rng = (hi - lo) or 1.0
+    pts = " ".join(f"{2 + (w - 4) * i / (len(v) - 1):.1f},{h - 3 - (h - 6) * (x - lo) / rng:.1f}" for i, x in enumerate(v))
+    return (f"<svg viewBox='0 0 {w} {h}' width='{w}' height='{h}' role='img' aria-label='line history'>"
+            f"<polyline points='{pts}' fill='none' stroke='var(--series-1)' stroke-width='2' stroke-linejoin='round'/>"
+            f"<circle cx='{w - 2:.1f}' cy='{h - 3 - (h - 6) * (v[-1] - lo) / rng:.1f}' r='3' fill='var(--series-1)'/></svg>")
+
+
+def _bar(handle, bets):
+    def one(lbl, v, var):
+        if v != v:
+            return f"<div class='note'>{lbl}: –</div>"
+        return (f"<div class='br'><span class='bl'>{lbl}</span><span class='bt'><i style='width:{v:.0f}%;"
+                f"background:var({var})'></i></span><span class='bv'>{v:.0f}%</span></div>")
+    return one("Money", handle, "--series-1") + one("Bets", bets, "--series-2")
+
+
+MARKET_CSS = """
+.card{background:var(--surface-2);border-radius:12px;padding:12px 14px;margin:12px 0}
+.card h3{margin:0 0 2px}.mk{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px;margin-top:8px}
+.mkt{border-top:1px solid var(--grid);padding-top:8px}.sides{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.br{display:flex;align-items:center;gap:6px;font-size:12px;margin:2px 0}.bl{width:40px;color:var(--text-secondary)}
+.bt{flex:1;height:8px;background:var(--grid);border-radius:4px;overflow:hidden}.bt i{display:block;height:100%;border-radius:4px}
+.bv{width:34px;text-align:right;font-variant-numeric:tabular-nums}
+.flag{display:inline-block;padding:2px 8px;border-radius:9px;font-size:12px;font-weight:600;background:var(--series-1);color:#fff}
+.flag.strong{background:var(--bad)}.why{font-size:12px;color:var(--text-secondary);margin:2px 0 0}
+"""
+
+
+def _line_txt(mk, side, r, g):
+    if mk == "spread":
+        ln = r["line_now"]
+        if ln != ln:
+            return "–"
+        team = g["home"] if side == "home" else g["away"]
+        v = ln if side == "home" else -ln
+        return f"{team} {v:+g}"
+    if mk == "total":
+        return f"{side.title()} {r['line_now']:g}" if r["line_now"] == r["line_now"] else "–"
+    team = g["home"] if side == "home" else g["away"]
+    return f"{team} {r['price_now']:+.0f}" if r["price_now"] == r["price_now"] else team
+
+
+def write_market(ts, upcoming: pd.DataFrame, hist: pd.DataFrame, scores: pd.DataFrame, flags: pd.DataFrame, src: str):
+    DOCS.mkdir(exist_ok=True)
+    body = [f"<h1>NBA line movement &amp; sharp money</h1><p class='sub'>Updated {ts:%a %b %d, %-I:%M %p} ET · "
+            f"lines: DraftKings via ESPN · splits: {html.escape(src)} · refreshes about every 15 minutes. "
+            "<a href='index.html'>Model projections</a></p>"]
+    flagged = scores[scores["score"] >= 4].sort_values("score", ascending=False) if len(scores) else scores
+    body.append("<div class='tiles'>"
+                f"<div class='tile'><div class='k'>Games tracked</div><div class='v'>{len(upcoming)}</div></div>"
+                f"<div class='tile'><div class='k'>Sharp flags now</div><div class='v'>{len(flagged)}</div>"
+                f"<div class='n'>score 4+ (6+ strong)</div></div></div>")
+    if len(flagged):
+        trs = []
+        for r in flagged.itertuples():
+            g = {"home": r.home, "away": r.away}
+            strong = "strong" if r.score >= 6 else ""
+            trs.append(f"<tr><td>{r.away} @ {r.home}</td><td>{r.market.upper()}</td><td><b>"
+                       f"{html.escape(_line_txt(r.market, r.side, r._asdict(), g))}</b></td>"
+                       f"<td><span class='flag {strong}'>{r.score:.0f}</span></td>"
+                       f"<td style='text-align:left;white-space:normal'>{html.escape(r.reasons)}</td></tr>")
+        body.append("<h2>Flagged sides</h2><div class='wrap'><table><tr><th>Game</th><th>Market</th><th>Side</th>"
+                    "<th>Score</th><th style='text-align:left'>Why</th></tr>" + "".join(trs) + "</table></div>")
+    # per-game cards
+    if len(scores):
+        for gid, sg in scores.groupby("game_id", sort=False):
+            g = sg.iloc[0]
+            tip = pd.to_datetime(g["tip"])
+            h = hist[hist["game_id"] == gid] if len(hist) else hist
+            blocks = []
+            for mk in ("spread", "total", "ml"):
+                sm = sg[sg["market"] == mk]
+                if not len(sm):
+                    continue
+                from .market import market_series
+                ser = market_series(h, mk) if len(h) else pd.DataFrame()
+                sides = []
+                for r in sm.itertuples():
+                    rd = r._asdict()
+                    tag = (f" <span class='flag {'strong' if r.score >= 6 else ''}'>{r.score:.0f}</span>"
+                           if r.score >= 4 else "")
+                    sides.append(f"<div><div><b>{html.escape(_line_txt(mk, r.side, rd, g))}</b>{tag}</div>"
+                                 f"{_bar(r.handle, r.bets)}"
+                                 + (f"<div class='why'>{html.escape(r.reasons)}</div>" if r.reasons else "") + "</div>")
+                a = sm.iloc[0]
+                if mk == "ml":
+                    mv = f"home win prob {a['open_eff']:.0%} → {a['eff_now']:.0%}"
+                elif mk == "spread":
+                    mv = f"{g['home']} {(-a['open_eff']):+.1f} → {a['line_now']:+g} (open → now)"
+                else:
+                    mv = f"{a['open_eff']:.1f} → {a['line_now']:g} (open → now)"
+                blocks.append(f"<div class='mkt'><div style='display:flex;justify-content:space-between;gap:8px;"
+                              f"align-items:center'><b>{ {'spread': 'Spread', 'total': 'Total', 'ml': 'Moneyline'}[mk] }</b>"
+                              f"{_spark(list(ser['eff']) if len(ser) else [])}</div><div class='note'>{html.escape(mv)}"
+                              f" · {int(a['snaps'])} snapshots</div><div class='sides'>{''.join(sides)}</div></div>")
+            body.append(f"<div class='card'><h3>{g['away']} @ {g['home']}</h3><div class='note'>{tip:%a %-I:%M %p} ET"
+                        f"</div><div class='mk'>{''.join(blocks)}</div></div>")
+    elif not len(upcoming):
+        body.append("<p>No upcoming games right now.</p>")
+    # flag track record
+    if len(flags) and "result" in flags:
+        done = flags[flags["result"].notna()]
+        if len(done):
+            trs = []
+            for (mk, lab), x in [((m, f"{m.upper()} score {lo}+"), flags[(flags['market'] == m) & (flags['max_score'] >= lo)
+                                                                         & flags['result'].notna()])
+                                 for m in ("spread", "total", "ml") for lo in (4, 6)]:
+                if not len(x):
+                    continue
+                w, l_, p = int((x["result"] > 0).sum()), int((x["result"] < 0).sum()), int((x["result"] == 0).sum())
+                trs.append(f"<tr><td>{lab}</td><td>{len(x)}</td><td>{w}-{l_}-{p}</td>"
+                           f"<td class='{_cls(x['profit'].sum())}'>{x['profit'].sum():+.1f}</td>"
+                           f"<td>{x['clv'].mean():+.2f}</td></tr>")
+            body.append("<h2>Flag track record</h2><p class='note'>Graded at the line when the flag first fired. "
+                        "CLV = how far the line kept moving the flag's way afterward (points; moneyline in win-prob "
+                        "points). Positive CLV over a few hundred flags is the real test.</p><div class='wrap'><table>"
+                        "<tr><th>Flags</th><th>Bets</th><th>W-L-P</th><th>Units</th><th>Avg CLV</th></tr>"
+                        + "".join(trs) + "</table></div>")
+    page = _page("NBA line movement", "".join(body)).replace("</style>", MARKET_CSS + "</style>")
+    (DOCS / "market.html").write_text(page)
