@@ -1,7 +1,7 @@
 {
- "ts": "2027-01-01 00:46:00",
+ "ts": "2027-01-01 15:44:00",
  "games": 16,
  "splits_source": "draftkings-network",
- "split_rows": 30,
- "new_flags": 0
+ "split_rows": 36,
+ "new_flags": 3
 }
